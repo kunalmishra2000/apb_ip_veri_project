@@ -1,69 +1,79 @@
-module apb_rtl_slave(input PSEL,PENABLE,
-	           input [31:0] PADDR,
-		   input PWRITE,PRESET,
+module apb_rtl_slave #(
+    parameter int ADDR_WIDTH = 8
+) (
+    input  logic        PSEL,
+    input  logic        PENABLE,
+    input  logic [31:0] PADDR,
+    input  logic        PWRITE,
+    input  logic        PRESET,   // Active-low reset, matching the original interface.
+    input  logic [31:0] PWDATA,
+    input  logic        PCLK,
+    output logic        PREADY,
+    output logic [31:0] PRDATA,
+    input  logic [3:0]  PSTRB
+);
 
-                input [31:0] PWDATA,
-		input PCLK,
-		output reg  PREADY,
-		output reg [31:0] PRDATA
-		 input [3:0] PSTRB);
+    localparam int DEPTH = 1 << ADDR_WIDTH;
+    localparam logic [1:0] IDLE   = 2'b00;
+    localparam logic [1:0] SETUP  = 2'b01;
+    localparam logic [1:0] ACCESS = 2'b10;
 
+    logic [1:0] state, next_state;
+    logic [31:0] mem [0:DEPTH-1];
+    logic [ADDR_WIDTH-1:0] word_index;
 
-		 // Make FSM OF APB 
-		 // there are total three state idle,setup,access
-		 // define all state
+    // APB addresses are byte addresses; each register occupies four bytes.
+    assign word_index = PADDR[ADDR_WIDTH+1:2];
 
-		 parameter idle =2'b00;
-		 parameter setup =2'b01;
-		 parameter access=2'b10;
+    always_comb begin
+        next_state = state;
+        PREADY     = 1'b0;
+        PRDATA     = 32'b0;
 
+        case (state)
+            IDLE: begin
+                if (PSEL && !PENABLE)
+                    next_state = SETUP;
+            end
 
-                // create regsiter 
-		reg [31:0] mem_reg;
-		reg[1:0] present_state, next_state;
+            SETUP: begin
+                if (PSEL && PENABLE)
+                    next_state = ACCESS;
+                else if (!PSEL)
+                    next_state = IDLE;
+            end
 
+            ACCESS: begin
+                // Zero-wait-state slave: complete transfers in the access phase.
+                PREADY = PSEL && PENABLE;
+                if (PSEL && PENABLE && !PWRITE)
+                    PRDATA = mem[word_index];
 
+                if (!PSEL || !PENABLE) begin
+                    if (PSEL && !PENABLE)
+                        next_state = SETUP;
+                    else
+                        next_state = IDLE;
+                end
+            end
 
+            default: next_state = IDLE;
+        endcase
+    end
 
-		always @(posedge clk)begin
+    always_ff @(posedge PCLK) begin
+        if (!PRESET) begin
+            state <= IDLE;
+        end else begin
+            state <= next_state;
 
-			if(!PRESENT)
-				present_state <= idle;
-			else 
-				present_state <= next_state;
-		end
+            if (state == ACCESS && PSEL && PENABLE && PREADY && PWRITE) begin
+                for (int lane = 0; lane < 4; lane++) begin
+                    if (PSTRB[lane])
+                        mem[word_index][lane*8 +: 8] <= PWDATA[lane*8 +: 8];
+                end
+            end
+        end
+    end
 
-		always @(*)begin
-		case(present_state)
-			idle:begin
-			if(PSEL==1 && PENABLE ==0)
-			  next_state = setup;
-		         
-		       else if(PSEL==0 && PENABLE ==0)
-				next_state = idle;
-		        end
-
-               		setup:begin
-				if(PSEL ==1 && PENABLE ==1)
-					next_state = access;
-				PREADY=1'b1;
-                              //now, we write logic for write and read data
-			      if(PWRITE)begin
-				      mem_reg[PADDR] = PWDATA;
-			      end
-			      else begin
-				      PRDATA = mem_reg[PADDR];
-                              end
-				else if(PSEL ==0 && PENABLE ==0)
-					next_state = idle;
-			end
-                      access:begin
-			      if(PSEL ==1 && PENABLE==1)
-				      next_state = access;
-			      else if(PSEL ==0 && PENABLE ==0)
-				      next_state ==idle;
-		      end
-	      endcase
-      end
-      
-				endmodule 
+endmodule
